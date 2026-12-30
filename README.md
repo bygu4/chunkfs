@@ -79,6 +79,9 @@ nearest integer with a floor of one. This gives `w = 825` for the defaults
 of `LmcChunker`. The estimate assumes uniform bytes. Ties, correlations and
 the size bounds can change the observed average.
 
+Run `cargo bench --locked --bench lmc` to compare chunking throughput with
+FastCDC and Rabin on seeded input.
+
 ### Chunk sizes
 
 `chunkers::ChunkerConfig` holds the minimum, average and maximum chunk size in bytes and guarantees
