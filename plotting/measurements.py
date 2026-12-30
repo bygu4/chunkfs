@@ -1,3 +1,5 @@
+from textwrap import fill
+
 import matplotlib.pyplot as plt
 import pandas as pd
 
@@ -9,11 +11,8 @@ def create_grouped_bar_charts(csv_filepath):
         print(f"Error: file {csv_filepath} not found.")
         return
 
-    df = df[df['chunker'] != "Fixed size chunking, chunk size: 4096"]
-    df['chunker'] = df['chunker'].str.split(',').str[0].str.strip()
-
-    metrics = df.columns[df.columns.get_loc('dedup_ratio'):]
-    names = df['name'].unique()
+    metrics = df.loc[:, 'dedup_ratio':].drop(columns='path', errors='ignore')
+    metrics = metrics.select_dtypes(include='number')
 
     for metric in metrics:
         metric_file = metric
@@ -30,18 +29,20 @@ def create_grouped_bar_charts(csv_filepath):
         plt.xlabel('Dataset', fontsize=15)
         plt.ylabel(metric, fontsize=15)
         plt.xticks(rotation=0)
-        plt.legend()
+        handles, labels = ax.get_legend_handles_labels()
+        ax.legend(handles, [fill(label, 52) for label in labels],
+                  loc='center left', bbox_to_anchor=(1, 0.5))
         plt.tight_layout()
         # plt.grid(True)
 
         ax.tick_params(axis='y', which='major', labelsize=14)
         ax.tick_params(axis='x', which='major', labelsize=14)
 
-        plt.savefig(f'graph_{metric_file}.png')
+        plt.savefig(f'graph_{metric_file}.png', bbox_inches='tight')
         plt.close()
 
     print("Диаграммы успешно созданы.")
 
 
-csv_file = "../measurements.csv"
-create_grouped_bar_charts(csv_file)
+if __name__ == "__main__":
+    create_grouped_bar_charts("../measurements.csv")
