@@ -48,11 +48,34 @@ fn estimate_chunk_count(&self, data: &[u8]) -> usize;
 `chunk_data` covers the entire input, including a short tail. Storage calls
 `chunk_stream`, which by default defers the last chunk until more data arrives
 or EOF confirms the tail. Override it for algorithms that need extra context
-across reads.
+across reads, as in [LMC](src/chunkers/lmc.rs).
 
 QuickCDC is available as `chunkers::{QuickChunker, QuickCdcConfig}` and CLI `--chunker quick`.
 Its jump controls, paper reference, experiment methodology and results are in
 [benchmarks/README.md](benchmarks/README.md).
+
+### Local maximum chunking (LMC)
+
+This variant of [Bjørner, Blass and Gurevich (2010)](https://doi.org/10.1016/j.jcss.2009.06.004)
+cuts after a byte strictly greater than all `h` bytes on each side.
+The whole window of `w = 2h + 1` bytes must fit in the stream and can span
+earlier cuts. The minimum suppresses early cuts, the maximum forces a cut,
+and EOF resolves the remaining tail. Use an odd width of at least 3 bytes
+with `h < max`.
+
+```rust
+use chunkfs::chunkers::{ChunkerConfig, ChunkerRegistry, LmcChunker, LmcConfig};
+
+let sizes = ChunkerConfig::new(2048, 8192, 32768)?;
+let estimated = ChunkerRegistry::get("lmc", sizes)?;
+let explicit = LmcChunker::new(LmcConfig { sizes, window: Some(513) })?;
+```
+
+Omitting the width
+estimates `h ≈ 128 ln(1 + (avg − min)/256)` using byte sizes, rounded to the
+nearest integer with a floor of one. This gives `w = 825` for the defaults
+of `LmcChunker`. The estimate assumes uniform bytes. Ties, correlations and
+the size bounds can change the observed average.
 
 ### Chunk sizes
 

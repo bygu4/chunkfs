@@ -27,7 +27,7 @@
 //!    from `chunk_data` must tile it completely. The default defers the last
 //!    chunk and emits it at EOF. Keep this provisional tail out of learned
 //!    history. If earlier boundaries need lookahead or a cut needs bytes
-//!    from a previous chunk, override `chunk_stream`.
+//!    from a previous chunk, override `chunk_stream` (see `lmc.rs`).
 //! 4. **`estimate_chunk_count` must not panic** for any input, including an
 //!    empty slice (integer division by a `min` of 0 panics — division by zero
 //!    in Rust is a defined panic, not undefined behaviour; `ChunkerConfig`

@@ -555,6 +555,68 @@ mod tests {
     }
 
     #[test]
+    fn lmc_stream_matches_one_pass_across_short_reads() {
+        use crate::chunkers::{ChunkerConfig, LmcChunker, LmcConfig};
+        use crate::Chunker;
+        use std::io::Read;
+
+        struct ShortReads<'a> {
+            data: &'a [u8],
+            step: usize,
+        }
+
+        impl Read for ShortReads<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let limit = self.step.min(buf.len());
+                self.data.read(&mut buf[..limit])
+            }
+        }
+
+        let sizes = ChunkerConfig::new(2, 4, 6).unwrap();
+        for data in [
+            vec![0, 0, 0, 0, 255, 0, 0, 0],
+            vec![0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0],
+            // With width 7, the peak at index 4 rules out the candidate at
+            // index 6 across a cut. The final short tail needs an EOF flush.
+            vec![0, 0, 0, 0, 255, 0, 200, 0, 0, 0, 0, 0, 0],
+            (0..64).map(|i| (i * 37 % 13) as u8).collect(),
+        ] {
+            for width in [3, 7, 11] {
+                let mut lmc = LmcChunker::new(LmcConfig {
+                    sizes,
+                    window: Some(width),
+                })
+                .unwrap();
+                let expected = lmc.chunk_data(&data, vec![]);
+                let chunker = lmc.into();
+                let expected_bytes: Vec<_> =
+                    expected.iter().map(|chunk| &data[chunk.range()]).collect();
+                let check = |reader: &mut dyn Read| {
+                    let mut storage = ChunkStorage::new(
+                        HashMap::<Vec<u8>, DataContainer<()>>::new(),
+                        SimpleHasher.into(),
+                        HashMap::default(),
+                    );
+                    let spans = storage.write_from_stream(reader, &chunker).unwrap();
+                    let actual: Vec<_> = spans
+                        .into_iter()
+                        .flat_map(|info| info.spans)
+                        .map(|span| span.hash)
+                        .collect();
+                    assert_eq!(actual, expected_bytes, "width={width}, data={data:?}");
+                    assert_eq!(storage.size_written, data.len());
+                };
+                for split in 1..data.len() {
+                    check(&mut data[..split].chain(&data[split..]));
+                }
+                for step in [1, 2, 3, 5] {
+                    check(&mut ShortReads { data: &data, step });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hashmap_works_as_cdc_map() {
         let mut map: HashMap<Vec<u8>, DataContainer<()>> = HashMap::new();
         map.insert(vec![1], DataContainer::from(vec![]));
