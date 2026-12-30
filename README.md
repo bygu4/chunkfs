@@ -71,7 +71,9 @@ let estimated = ChunkerRegistry::get("lmc", sizes)?;
 let explicit = LmcChunker::new(LmcConfig { sizes, window: Some(513) })?;
 ```
 
-Omitting the width
+The equivalent CLI options are `--chunker lmc --min 2 --avg 8 --max 32`
+and optionally `--lmc-window 513` (`lmc-window = 513` in TOML).
+Sizes are in KiB on the CLI and the width is in bytes. Omitting the width
 estimates `h ≈ 128 ln(1 + (avg − min)/256)` using byte sizes, rounded to the
 nearest integer with a floor of one. This gives `w = 825` for the defaults
 of `LmcChunker`. The estimate assumes uniform bytes. Ties, correlations and
@@ -181,7 +183,8 @@ Options:
       --config <CONFIG>            Path to a config (exclusive)
       --database <DATABASE>        Underlying database [possible values: hashmap]
       --hasher <HASHER>            Hasher used for chunks [possible values: sha256, simple]
-      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast, quick]
+      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast, lmc, quick]
+      --lmc-window <LMC_WINDOW>    LMC odd window width in bytes (estimated from min and avg by default)
       --quick-jump <QUICK_JUMP>    QuickCDC minimum jump size in KB; zero disables this jump
       --quick-normalization <QUICK_NORMALIZATION>
                                    QuickCDC mask-bit adjustment around the target size [default: 1]
