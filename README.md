@@ -37,17 +37,18 @@ deduplication methods.
 
 ## Chunking algorithms
 
-To use different chunking algorithms with the file system, they must implement ``Chunker`` trait, which has the
-following definition:
+Implement [`Chunker`](src/lib.rs) for a type that implements `Debug`.
+The two required methods are
 
 ```rust
-pub trait Chunker {
-    fn chunk_data(&mut self, data: &[u8], empty: Vec<Chunk>) -> Vec<Chunk>;
-    fn estimate_chunk_count(&self, data: &[u8]) -> usize;
-}
+fn chunk_data(&mut self, data: &[u8], empty: Vec<Chunk>) -> Vec<Chunk>;
+fn estimate_chunk_count(&self, data: &[u8]) -> usize;
 ```
 
-Comments for each method are provided in [lib.rs](src/lib.rs).
+`chunk_data` covers the entire input, including a short tail. Storage calls
+`chunk_stream`, which by default defers the last chunk until more data arrives
+or EOF confirms the tail. Override it for algorithms that need extra context
+across reads.
 
 QuickCDC is available as `chunkers::{QuickChunker, QuickCdcConfig}` and CLI `--chunker quick`.
 Its jump controls, paper reference, experiment methodology and results are in
