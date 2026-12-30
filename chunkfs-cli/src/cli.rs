@@ -11,7 +11,7 @@ use same_file::Handle;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(ValueEnum, Deserialize, Debug, Copy, Clone)]
@@ -86,20 +86,51 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
     Ok(chunker)
 }
 
-/// Opens the report for appending. Rejects a report path that leads to the dataset, also through
-/// a symbolic or hard link. The check covers the returned file itself, so a later change of the
-/// path cannot redirect the write.
-fn open_report(report: &Path, dataset: &Path, dataset_handle: &Handle) -> io::Result<File> {
-    let file = MeasureResult::open_csv(report)?;
-    if Handle::from_file(file.try_clone()?)? == *dataset_handle {
-        let message = format!(
-            "cannot write report '{}' because it points to the input dataset '{}'. \
-             Choose a different directory with --report-path.",
-            report.display(),
-            dataset.display()
-        );
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+fn check_report(report: &Path, file: &File, inputs: &[(&Path, Handle)]) -> io::Result<()> {
+    let handle = Handle::from_file(file.try_clone()?)?;
+    for (input, input_handle) in inputs {
+        if handle == *input_handle {
+            let message = format!(
+                "cannot write report '{}' because it points to the input dataset '{}'. \
+                 Choose a different directory with --report-path.",
+                report.display(),
+                input.display()
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+        }
     }
+    Ok(())
+}
+
+// Check existing reports before measuring, without creating any missing files.
+fn check_existing_report(report: &Path, inputs: &[(&Path, Handle)]) -> io::Result<()> {
+    let file = match File::open(report) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        // Existing reports may be write-only.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            File::options().append(true).open(report)?
+        }
+        Err(error) => return Err(error),
+    };
+    check_report(report, &file, inputs)
+}
+
+// Paths may change during measurement. Check the actual file before appending or truncating.
+fn open_report(report: &Path, inputs: &[(&Path, Handle)]) -> io::Result<File> {
+    let file = MeasureResult::open_csv(report)?;
+    check_report(report, &file, inputs)?;
+    Ok(file)
+}
+
+fn open_distribution(report: &Path, inputs: &[(&Path, Handle)]) -> io::Result<File> {
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(report)?;
+    check_report(report, &file, inputs)?;
+    file.set_len(0)?;
     Ok(file)
 }
 
@@ -328,6 +359,20 @@ impl Cli {
             } => {
                 let dataset = measurement_dataset(dataset_path, dataset_name)?;
 
+                let measurement_path = args.report_path.join("report.csv");
+                let distribution_path =
+                    |index| args.report_path.join(format!("distribution.{index}.json"));
+                let mut inputs = Vec::new();
+                if *count > 0 {
+                    for path in std::iter::once(dataset_path).chain(fill_paths.iter().flatten()) {
+                        inputs.push((Path::new(path), Handle::from_path(path)?));
+                    }
+                    check_existing_report(&measurement_path, &inputs)?;
+                    for index in 0..*count {
+                        check_existing_report(&distribution_path(index), &inputs)?;
+                    }
+                }
+
                 let mut distributions = Vec::with_capacity(*count);
                 let adjustment = adjustment.unwrap_or_else(|| 1000);
 
@@ -353,20 +398,17 @@ impl Cli {
                     }
                 };
 
-                let measurement_path = args.report_path.join("report.csv");
-
                 for measurement in measurements {
-                    measurement.write_to_csv(&measurement_path)?;
+                    measurement.append_to_csv(open_report(&measurement_path, &inputs)?)?;
                 }
 
                 for (index, distribution) in distributions.into_iter().enumerate() {
                     let pairs = distribution.into_iter().collect::<Vec<(usize, u32)>>();
 
-                    let file_name = format!("distribution.{index}.json");
-                    let path = args.report_path.join(file_name);
-
-                    let mut writer = io::BufWriter::new(std::fs::File::create(path)?);
+                    let file = open_distribution(&distribution_path(index), &inputs)?;
+                    let mut writer = io::BufWriter::new(file);
                     serde_json::to_writer(&mut writer, &pairs)?;
+                    writer.flush()?;
                 }
             }
 
@@ -377,15 +419,15 @@ impl Cli {
                 let dataset = measurement_dataset(dataset_path, dataset_name)?;
                 let report = args.report_path.join("dedup-ratio.csv");
                 let dataset_path = Path::new(dataset_path);
-                let dataset_handle = Handle::from_path(dataset_path)?;
+                let inputs = [(dataset_path, Handle::from_path(dataset_path)?)];
                 // Fail before the measurement if the report already leads to the dataset.
                 if report.exists() {
-                    open_report(&report, dataset_path, &dataset_handle)?;
+                    open_report(&report, &inputs)?;
                 }
 
                 let measurement = fixture.measure(&dataset, chunker)?;
                 // The path may have changed during the measurement, so check the file again.
-                let report = open_report(&report, dataset_path, &dataset_handle)?;
+                let report = open_report(&report, &inputs)?;
                 measurement.append_to_csv(report)?
             }
 
@@ -424,13 +466,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (report, dataset) = (dir.path().join("report.csv"), dir.path().join("input"));
         std::fs::write(&dataset, "data").unwrap();
-        let handle = Handle::from_path(&dataset).unwrap();
+        let inputs = [(dataset.as_path(), Handle::from_path(&dataset).unwrap())];
 
-        open_report(&report, &dataset, &handle).unwrap();
+        open_report(&report, &inputs).unwrap();
         std::fs::remove_file(&report).unwrap();
         std::fs::hard_link(&dataset, &report).unwrap();
 
-        let error = open_report(&report, &dataset, &handle).unwrap_err();
+        let error = open_report(&report, &inputs).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        let error = open_distribution(&report, &inputs).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(std::fs::read(&dataset).unwrap(), b"data");
     }
