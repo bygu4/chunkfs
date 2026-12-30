@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn measure(dir: &Path, dataset: &Path, fills: &[&Path]) -> Output {
+fn measure_command(dir: &Path, dataset: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_chunkfscli"));
     command
         .args(["--database", "hashmap", "--hasher", "sha256"])
@@ -24,6 +24,11 @@ fn measure(dir: &Path, dataset: &Path, fills: &[&Path]) -> Output {
         .args(["measure", "--dataset-path"])
         .arg(dataset)
         .args(["--dataset-name", "example", "--count", "3"]);
+    command
+}
+
+fn measure(dir: &Path, dataset: &Path, fills: &[&Path]) -> Output {
+    let mut command = measure_command(dir, dataset);
     for fill in fills {
         command.arg("--fill-paths").arg(fill);
     }
@@ -108,4 +113,31 @@ fn measure_appends_rows_and_replaces_only_the_requested_distributions() {
     }
     let csv = fs::read_to_string(report.join("report.csv")).unwrap();
     assert_eq!(csv.lines().count(), 7);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn measure_accepts_more_fill_paths_than_open_files() {
+    let dir = workdir();
+    let dir = dir.path();
+    let mut measure = measure_command(dir, &dir.join("input"));
+    for i in 0..80 {
+        let fill = dir.join(format!("fill-{i}"));
+        fs::write(&fill, format!("chunk {i}")).unwrap();
+        measure.arg("--fill-paths").arg(fill);
+    }
+
+    // Limit only the child process so other tests can run in parallel.
+    let output = Command::new("sh")
+        .args(["-c", r#"ulimit -n 64 && exec "$@""#, "sh"])
+        .arg(measure.get_program())
+        .args(measure.get_args())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(dir.join("report/distribution.2.json").is_file());
 }

@@ -7,7 +7,8 @@ use chunkfs::chunkers::{
 use chunkfs::hashers::{Sha256Hasher, SimpleHasher};
 use chunkfs::{ChunkHash, ChunkerRef, DataContainer, Hasher, IterableDatabase, KB};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use same_file::Handle;
+#[cfg(not(unix))]
+use same_file::Handle as FileId;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs::File;
@@ -86,10 +87,31 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
     Ok(chunker)
 }
 
-fn check_report(report: &Path, file: &File, inputs: &[(&Path, Handle)]) -> io::Result<()> {
-    let handle = Handle::from_file(file.try_clone()?)?;
-    for (input, input_handle) in inputs {
-        if handle == *input_handle {
+// Keep only the device and inode on Unix so large fill lists do not exhaust
+// file descriptors. Windows requires live handles for stable file identities.
+#[cfg(unix)]
+#[derive(PartialEq)]
+struct FileId(u64, u64);
+
+#[cfg(unix)]
+impl FileId {
+    fn from_path(path: impl AsRef<Path>) -> io::Result<Self> {
+        Ok(Self::from_metadata(&std::fs::metadata(path)?))
+    }
+
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self(metadata.dev(), metadata.ino())
+    }
+}
+
+fn check_report(report: &Path, file: &File, inputs: &[(&Path, FileId)]) -> io::Result<()> {
+    #[cfg(unix)]
+    let report_id = FileId::from_metadata(&file.metadata()?);
+    #[cfg(not(unix))]
+    let report_id = FileId::from_file(file.try_clone()?)?;
+    for (input, input_id) in inputs {
+        if report_id == *input_id {
             let message = format!(
                 "cannot write report '{}' because it points to the input dataset '{}'. \
                  Choose a different directory with --report-path.",
@@ -103,7 +125,7 @@ fn check_report(report: &Path, file: &File, inputs: &[(&Path, Handle)]) -> io::R
 }
 
 // Check existing reports before measuring, without creating any missing files.
-fn check_existing_report(report: &Path, inputs: &[(&Path, Handle)]) -> io::Result<()> {
+fn check_existing_report(report: &Path, inputs: &[(&Path, FileId)]) -> io::Result<()> {
     let file = match File::open(report) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -117,13 +139,13 @@ fn check_existing_report(report: &Path, inputs: &[(&Path, Handle)]) -> io::Resul
 }
 
 // Paths may change during measurement. Check the actual file before appending or truncating.
-fn open_report(report: &Path, inputs: &[(&Path, Handle)]) -> io::Result<File> {
+fn open_report(report: &Path, inputs: &[(&Path, FileId)]) -> io::Result<File> {
     let file = MeasureResult::open_csv(report)?;
     check_report(report, &file, inputs)?;
     Ok(file)
 }
 
-fn open_distribution(report: &Path, inputs: &[(&Path, Handle)]) -> io::Result<File> {
+fn open_distribution(report: &Path, inputs: &[(&Path, FileId)]) -> io::Result<File> {
     let file = File::options()
         .write(true)
         .create(true)
@@ -365,7 +387,7 @@ impl Cli {
                 let mut inputs = Vec::new();
                 if *count > 0 {
                     for path in std::iter::once(dataset_path).chain(fill_paths.iter().flatten()) {
-                        inputs.push((Path::new(path), Handle::from_path(path)?));
+                        inputs.push((Path::new(path), FileId::from_path(path)?));
                     }
                     check_existing_report(&measurement_path, &inputs)?;
                     for index in 0..*count {
@@ -419,7 +441,7 @@ impl Cli {
                 let dataset = measurement_dataset(dataset_path, dataset_name)?;
                 let report = args.report_path.join("dedup-ratio.csv");
                 let dataset_path = Path::new(dataset_path);
-                let inputs = [(dataset_path, Handle::from_path(dataset_path)?)];
+                let inputs = [(dataset_path, FileId::from_path(dataset_path)?)];
                 // Fail before the measurement if the report already leads to the dataset.
                 if report.exists() {
                     open_report(&report, &inputs)?;
@@ -466,7 +488,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (report, dataset) = (dir.path().join("report.csv"), dir.path().join("input"));
         std::fs::write(&dataset, "data").unwrap();
-        let inputs = [(dataset.as_path(), Handle::from_path(&dataset).unwrap())];
+        let inputs = [(dataset.as_path(), FileId::from_path(&dataset).unwrap())];
 
         open_report(&report, &inputs).unwrap();
         std::fs::remove_file(&report).unwrap();
