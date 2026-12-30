@@ -57,6 +57,9 @@ harness = false
 name = "quickcdc"
 harness = false
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+perf-event = "0.4"
+
 [[bench]]
 name = "lmc"
 harness = false

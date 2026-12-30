@@ -80,7 +80,8 @@ of `LmcChunker`. The estimate assumes uniform bytes. Ties, correlations and
 the size bounds can change the observed average.
 
 Run `cargo bench --locked --bench lmc` to compare chunking throughput with
-FastCDC and Rabin on seeded input.
+FastCDC and Rabin on seeded input. The [comparison experiment](benchmarks/lmc.md)
+includes the AE and RAM reference implementations and [CSV results](benchmarks/lmc.csv).
 
 ### Chunk sizes
 
