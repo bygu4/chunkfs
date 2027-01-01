@@ -33,7 +33,11 @@ impl Default for SeqChunker {
 
 impl Debug for SeqChunker {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "SeqCDC, sizes: {:?}, mode: {:?}", self.sizes, self.mode)
+        write!(f, "SeqCDC, sizes: {:?}, mode: {:?}", self.sizes, self.mode)?;
+        if self.config != Config::default() {
+            write!(f, ", config: {:?}", self.config)?;
+        }
+        Ok(())
     }
 }
 
@@ -51,5 +55,23 @@ impl Chunker for SeqChunker {
 
     fn estimate_chunk_count(&self, data: &[u8]) -> usize {
         data.len() / self.sizes.avg
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_labels_distinguish_seq_configs() {
+        let custom = SeqChunker::new(
+            OperationMode::Increasing,
+            SizeParams::seq_default(),
+            Config::new(8, 2, 128),
+        );
+        assert_ne!(
+            format!("{custom:?}"),
+            format!("{:?}", SeqChunker::default())
+        );
     }
 }

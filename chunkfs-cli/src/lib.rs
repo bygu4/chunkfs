@@ -3,8 +3,8 @@ mod reports;
 
 use chunkfs::bench::{CDCFixture, Dataset};
 use chunkfs::hashers::Sha256Hasher;
-use chunkfs::ChunkerRef;
-use itertools::iproduct;
+use chunkfs::{ChunkerRef, Hasher};
+use itertools::{iproduct, Itertools};
 use reports::ReportInputs;
 use std::collections::HashMap;
 use std::fs::File;
@@ -12,6 +12,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+const DISTRIBUTIONS: &str = "distributions";
 const ADJUSTMENTS: [usize; 3] = [100, 500, 1000];
 
 /// Appends to measurements.csv and writes JSON reports in distributions/.
@@ -34,16 +35,17 @@ fn measure_datasets_in(
         inputs.add(Path::new(&dataset.path))?;
     }
     let csv = directory.join("measurements.csv");
-    let distributions = directory.join("distributions");
+    let distributions = directory.join(DISTRIBUTIONS);
     inputs.check_existing(&csv)?;
     for (dataset, chunker) in iproduct!(datasets, chunkers) {
         let chunker = format!("{chunker:?}");
         for adjustment in ADJUSTMENTS {
-            let path = distribution_path(&distributions, &dataset.name, &chunker, adjustment);
+            let path = distribution_path(&distributions, &dataset.name, &chunker, adjustment)?;
             inputs.check_existing(&path)?;
         }
     }
 
+    std::fs::create_dir_all(&distributions)?;
     let mut fixture = CDCFixture::new(HashMap::default(), Sha256Hasher::default());
 
     for (dataset, chunker) in iproduct!(datasets, chunkers) {
@@ -60,7 +62,7 @@ fn measure_datasets_in(
                 &measurement.name,
                 &measurement.chunker,
                 adjustment,
-            );
+            )?;
             let map = fixture.size_distribution(adjustment);
             write_distribution(inputs.open_distribution(&path)?, map)?;
         }
@@ -71,26 +73,63 @@ fn measure_datasets_in(
     Ok(())
 }
 
+/// Saves JSON pairs in `distributions/distribution-{dataset}-{chunker}-{id}-{adjustment}.json`.
+/// The readable labels are shortened. The ID includes the full dataset name and
+/// chunker Debug label, which must distinguish configurations just as in the CSV.
 pub fn save_distribution(
     name: &str,
     chunker: &ChunkerRef,
     adjustment: usize,
     map: HashMap<usize, u32>,
 ) -> io::Result<()> {
-    let path = distribution_path(
-        Path::new("distributions"),
+    save_distribution_in(
+        Path::new(DISTRIBUTIONS),
         name,
         &format!("{chunker:?}"),
         adjustment,
-    );
+        map,
+    )
+}
+
+fn filename_label(label: &str) -> String {
+    label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .join("-")
+        .chars()
+        .take(80)
+        .collect()
+}
+
+fn save_distribution_in(
+    directory: &Path,
+    name: &str,
+    chunker: &str,
+    adjustment: usize,
+    map: HashMap<usize, u32>,
+) -> io::Result<()> {
+    let path = distribution_path(directory, name, chunker, adjustment)?;
+    std::fs::create_dir_all(directory)?;
     write_distribution(File::create(path)?, map)
 }
 
-fn distribution_path(directory: &Path, name: &str, chunker: &str, adjustment: usize) -> PathBuf {
-    let chunker_name = chunker.split(',').next().unwrap();
-    directory.join(format!(
-        "distribution-{name}-{chunker_name}-{adjustment}.json"
-    ))
+fn distribution_path(
+    directory: &Path,
+    name: &str,
+    chunker: &str,
+    adjustment: usize,
+) -> io::Result<PathBuf> {
+    // Hash the unmodified pair so even identical filename labels remain distinct.
+    let key = serde_json::to_vec(&(name, chunker))?;
+    let digest = Sha256Hasher::default().hash(&key);
+    let id = digest[..16].iter().format("");
+    let filename = format!(
+        "distribution-{}-{}-{id:02x}-{adjustment}.json",
+        filename_label(name),
+        filename_label(chunker),
+    );
+
+    Ok(directory.join(filename))
 }
 
 fn write_distribution(file: File, map: HashMap<usize, u32>) -> io::Result<()> {
@@ -146,7 +185,8 @@ mod tests {
         let chunker = FSChunker::default().into();
         let distributions = dir.join("distributions");
         fs::create_dir(&distributions).unwrap();
-        let report = distributions.join("distribution-first-Fixed size chunking-100.json");
+        let report =
+            distribution_path(&distributions, "first", &format!("{chunker:?}"), 100).unwrap();
         let check_conflict = || {
             let error =
                 measure_datasets_in(dir, &datasets, std::slice::from_ref(&chunker)).unwrap_err();
@@ -168,5 +208,54 @@ mod tests {
             std::os::unix::fs::symlink(&datasets[1].path, &report).unwrap();
             check_conflict();
         }
+    }
+}
+
+#[cfg(test)]
+mod distribution_tests {
+    use super::*;
+    use chunkfs::chunkers::FSChunker;
+
+    #[test]
+    fn distributions_preserve_both_fixed_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut expected = Vec::new();
+        for size in [1024, 2048] {
+            let chunker: ChunkerRef = FSChunker::new(size).into();
+            let map = HashMap::from([(size, 7), (100, 1)]);
+            save_distribution_in(
+                dir.path(),
+                "demo",
+                &format!("{chunker:?}"),
+                100,
+                map.clone(),
+            )
+            .unwrap();
+            expected.push(map);
+        }
+
+        let mut saved = Vec::new();
+        for entry in dir.path().read_dir().unwrap() {
+            let file = File::open(entry.unwrap().path()).unwrap();
+            let pairs: Vec<(usize, u32)> = serde_json::from_reader(file).unwrap();
+            saved.push(pairs.into_iter().collect::<HashMap<_, _>>());
+        }
+        assert_eq!(saved.len(), 2);
+        for map in expected {
+            assert!(saved.contains(&map));
+        }
+    }
+
+    #[test]
+    fn long_or_unsafe_labels_do_not_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = "size, ".repeat(100);
+        for name in ["demo/path", "demo:path"] {
+            for suffix in ["A", "B"] {
+                let label = format!("{prefix}{suffix}");
+                save_distribution_in(dir.path(), name, &label, 100, HashMap::new()).unwrap();
+            }
+        }
+        assert_eq!(dir.path().read_dir().unwrap().count(), 4);
     }
 }
