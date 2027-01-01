@@ -141,3 +141,45 @@ fn measure_accepts_more_fill_paths_than_open_files() {
     );
     assert!(dir.join("report/distribution.2.json").is_file());
 }
+
+#[cfg(unix)]
+#[test]
+fn distributions_can_be_redirected_to_dev_null() {
+    let dir = workdir();
+    let report = dir.path().join("report");
+    std::os::unix::fs::symlink("/dev/null", report.join("distribution.0.json")).unwrap();
+    let output = measure(dir.path(), &dir.path().join("input"), &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(report.join("distribution.2.json").is_file());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn checking_a_fifo_does_not_wait_for_a_writer() {
+    let dir = workdir();
+    let dataset = dir.path().join("input");
+    let report = dir.path().join("report");
+    let fifo = report.join("distribution.0.json");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+
+    // A later conflict must be detected before opening the FIFO for I/O.
+    let conflict = report.join("distribution.1.json");
+    fs::hard_link(&dataset, &conflict).unwrap();
+    let measure = measure_command(dir.path(), &dataset);
+    let output = Command::new("timeout")
+        .arg("5")
+        .arg(measure.get_program())
+        .args(measure.get_args())
+        .output()
+        .unwrap();
+    assert_conflict(output, &conflict, &dataset);
+    assert!(!report.join("report.csv").exists());
+}

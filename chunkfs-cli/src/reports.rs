@@ -1,7 +1,7 @@
 use chunkfs::bench::MeasureResult;
 #[cfg(not(unix))]
 use same_file::Handle as FileId;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::path::Path;
 
@@ -17,7 +17,7 @@ impl FileId {
         Ok(Self::from_metadata(&std::fs::metadata(path)?))
     }
 
-    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+    fn from_metadata(metadata: &Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         Self(metadata.dev(), metadata.ino())
     }
@@ -41,11 +41,7 @@ impl<'a> ReportInputs<'a> {
         Ok(())
     }
 
-    fn check_report(&self, report: &Path, file: &File) -> io::Result<()> {
-        #[cfg(unix)]
-        let report_id = FileId::from_metadata(&file.metadata()?);
-        #[cfg(not(unix))]
-        let report_id = FileId::from_file(file.try_clone()?)?;
+    fn check_report(&self, report: &Path, report_id: FileId) -> io::Result<()> {
         for (input, input_id) in &self.files {
             if report_id == *input_id {
                 let message = format!(
@@ -60,24 +56,35 @@ impl<'a> ReportInputs<'a> {
         Ok(())
     }
 
-    // Check existing reports before measuring, without creating any missing files.
+    // On Unix, use stat because opening a FIFO for reading would wait for a writer.
     pub(crate) fn check_existing(&self, report: &Path) -> io::Result<()> {
-        let file = match File::open(report) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            // Existing reports may be write-only.
+        match FileId::from_path(report) {
+            Ok(id) => self.check_report(report, id),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            // Windows opens paths for reading, but existing reports can be write-only.
+            #[cfg(not(unix))]
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                File::options().append(true).open(report)?
+                let file = File::options().append(true).open(report)?;
+                self.check_report(report, FileId::from_file(file)?)
             }
-            Err(error) => return Err(error),
-        };
-        self.check_report(report, &file)
+            Err(error) => Err(error),
+        }
     }
 
     // Paths may change during measurement. Check the actual file before appending or truncating.
+    fn check_open_file(&self, report: &Path, file: &File) -> io::Result<Metadata> {
+        let metadata = file.metadata()?;
+        #[cfg(unix)]
+        let id = FileId::from_metadata(&metadata);
+        #[cfg(not(unix))]
+        let id = FileId::from_file(file.try_clone()?)?;
+        self.check_report(report, id)?;
+        Ok(metadata)
+    }
+
     pub(crate) fn open_csv(&self, report: &Path) -> io::Result<File> {
         let file = MeasureResult::open_csv(report)?;
-        self.check_report(report, &file)?;
+        self.check_open_file(report, &file)?;
         Ok(file)
     }
 
@@ -87,8 +94,9 @@ impl<'a> ReportInputs<'a> {
             .create(true)
             .truncate(false)
             .open(report)?;
-        self.check_report(report, &file)?;
-        file.set_len(0)?;
+        if self.check_open_file(report, &file)?.is_file() {
+            file.set_len(0)?;
+        }
         Ok(file)
     }
 }
