@@ -24,7 +24,14 @@ def create_grouped_bar_charts(csv_filepath):
         elif "Time" in metric:
             metric += " (s)"
 
-        ax = pivot_df.plot(kind='bar', figsize=(12, 6), width=0.8)
+        count = len(pivot_df.columns)
+        palette = None
+        if count > 20:
+            palette = plt.get_cmap('gist_rainbow', count)
+        elif count > 10:
+            palette = 'tab20'
+
+        ax = pivot_df.plot(kind='bar', figsize=(12, 6), width=0.8, colormap=palette)
         # plt.title(f'{metric}')
         plt.xlabel('Dataset', fontsize=15)
         plt.ylabel(metric, fontsize=15)
